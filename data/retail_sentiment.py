@@ -33,10 +33,25 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 import requests
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 from data.cache import get_cached, set_cached
 
 logger = logging.getLogger(__name__)
+
+# Retry configuration for resilient HTTP requests
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=2, max=10),
+    retry=retry_if_exception_type((requests.exceptions.Timeout, requests.exceptions.ConnectionError)),
+    reraise=False
+)
+def _get_with_retry(url: str, **kwargs) -> Optional[requests.Response]:
+    """Fetch URL with exponential backoff retry on transient errors."""
+    timeout = kwargs.pop('timeout', 10)
+    r = requests.get(url, timeout=timeout, **kwargs)
+    r.raise_for_status()
+    return r
 
 _TTL_TRENDS  = 3600 * 2   # 2 hours
 _TTL_REDDIT  = 60 * 20    # 20 min
@@ -243,19 +258,11 @@ def get_ahl_research() -> Dict[str, Any]:
         from bs4 import BeautifulSoup
 
         # Fetch AHL research listing
-        r = requests.get(
-            "https://arifhabibltd.com/research",
-            headers=_HEADERS,
-            timeout=10,
-        )
-        if r.status_code != 200:
-            r = requests.get(
-                "https://arifhabibltd.com/research/morning-briefs",
-                headers=_HEADERS,
-                timeout=10,
-            )
+        r = _get_with_retry("https://arifhabibltd.com/research", headers=_HEADERS, timeout=10)
+        if not r or r.status_code != 200:
+            r = _get_with_retry("https://arifhabibltd.com/research/morning-briefs", headers=_HEADERS, timeout=10)
 
-        if r.status_code == 200:
+        if r and r.status_code == 200:
             soup = BeautifulSoup(r.text, "html.parser")
 
             # Find most recent PDF link
@@ -271,8 +278,8 @@ def get_ahl_research() -> Dict[str, Any]:
                     break
 
             if pdf_url:
-                pdf_r = requests.get(pdf_url, headers=_HEADERS, timeout=15)
-                if pdf_r.status_code == 200 and b"%PDF" in pdf_r.content[:10]:
+                pdf_r = _get_with_retry(pdf_url, headers=_HEADERS, timeout=15)
+                if pdf_r and pdf_r.status_code == 200 and b"%PDF" in pdf_r.content[:10]:
                     parsed = _extract_ahl_pdf_data(pdf_r.content)
                     result.update(parsed)
                     result["report_url"] = pdf_url
@@ -306,19 +313,11 @@ def get_foundation_research(latest_n: int = 3) -> List[Dict[str, Any]]:
     try:
         from bs4 import BeautifulSoup
 
-        r = requests.get(
-            "https://www.foundation-sec.com/research/",
-            headers=_HEADERS,
-            timeout=10,
-        )
-        if r.status_code != 200:
-            r = requests.get(
-                "https://foundation-sec.com/research",
-                headers=_HEADERS,
-                timeout=10,
-            )
+        r = _get_with_retry("https://www.foundation-sec.com/research/", headers=_HEADERS, timeout=10)
+        if not r or r.status_code != 200:
+            r = _get_with_retry("https://foundation-sec.com/research", headers=_HEADERS, timeout=10)
 
-        if r.status_code == 200:
+        if r and r.status_code == 200:
             soup = BeautifulSoup(r.text, "html.parser")
             pdf_links = []
             for a in soup.find_all("a", href=True):
@@ -331,8 +330,8 @@ def get_foundation_research(latest_n: int = 3) -> List[Dict[str, Any]]:
 
             for pdf_url in pdf_links[:latest_n]:
                 try:
-                    pdf_r = requests.get(pdf_url, headers=_HEADERS, timeout=12)
-                    if pdf_r.status_code == 200 and b"%PDF" in pdf_r.content[:10]:
+                    pdf_r = _get_with_retry(pdf_url, headers=_HEADERS, timeout=12)
+                    if pdf_r and pdf_r.status_code == 200 and b"%PDF" in pdf_r.content[:10]:
                         parsed = _extract_ahl_pdf_data(pdf_r.content)  # Same schema
                         parsed["report_url"] = pdf_url
                         parsed["source"] = "Foundation Securities"

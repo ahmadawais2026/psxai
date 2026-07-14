@@ -23,10 +23,12 @@ Usage::
 from __future__ import annotations
 
 import logging
+from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
 import requests
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 # No yfinance import - migrated to AskAnalyst and Yahoo REST APIs.
 
 # Create a requests session with a default timeout to prevent network hangs
@@ -45,6 +47,20 @@ _session = requests.Session()
 _adapter = TimeoutHTTPAdapter(timeout=5)
 _session.mount("https://", _adapter)
 _session.mount("http://", _adapter)
+
+# Retry configuration for resilient HTTP requests
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=2, max=10),
+    retry=retry_if_exception_type((requests.exceptions.Timeout, requests.exceptions.ConnectionError)),
+    reraise=False
+)
+def _get_with_retry(url: str, **kwargs) -> Optional[requests.Response]:
+    """Fetch URL with exponential backoff retry on transient errors."""
+    timeout = kwargs.pop('timeout', 8)
+    r = requests.get(url, timeout=timeout, **kwargs)
+    r.raise_for_status()
+    return r
 
 from config import (
     CACHE_TTL_FUNDAMENTALS,
@@ -104,8 +120,8 @@ def _fetch_yahoo_chart_rest(ticker: str, range_str: str = "1mo", interval_str: s
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     }
     try:
-        r = requests.get(url, params=params, headers=headers, timeout=8)
-        if r.status_code == 200:
+        r = _get_with_retry(url, params=params, headers=headers, timeout=8)
+        if r and r.status_code == 200:
             return r.json()
     except Exception as e:
         logger.warning(f"Yahoo chart REST fetch failed for {ticker}: {e}")
@@ -871,8 +887,8 @@ def get_quote(symbol: str) -> Dict[str, Any]:
             if ask_id:
                 try:
                     url = f"https://api.askanalyst.com.pk/api/sharepricedatanew/{ask_id}"
-                    r_ask = requests.get(url, timeout=8)
-                    if r_ask.status_code == 200:
+                    r_ask = _get_with_retry(url, timeout=8)
+                    if r_ask and r_ask.status_code == 200:
                         quote_raw = r_ask.json()
                 except Exception as e:
                     logger.warning("AskAnalyst fallback quote fetch failed for %s: %s", local, e)
@@ -1221,8 +1237,8 @@ def get_fundamentals(symbol: str) -> Dict[str, Any]:
                 ask_id = _get_askanalyst_id(symbol)
                 if ask_id:
                     try:
-                        r_ask = requests.get(f"https://api.askanalyst.com.pk/api/sharepricedatanew/{ask_id}", timeout=8)
-                        if r_ask.status_code == 200:
+                        r_ask = _get_with_retry(f"https://api.askanalyst.com.pk/api/sharepricedatanew/{ask_id}", timeout=8)
+                        if r_ask and r_ask.status_code == 200:
                             quote_raw = r_ask.json()
                             shares_outstanding = float(quote_raw.get("shares") or 0.0) or None
                     except Exception as e:
@@ -1317,13 +1333,13 @@ def get_fundamentals(symbol: str) -> Dict[str, Any]:
         ask_id = _get_askanalyst_id(symbol)
         if ask_id:
             info = None
-            for _ in range(3):
+            for attempt in range(3):
                 try:
-                    r_ask = requests.get(f"https://api.askanalyst.com.pk/api/sharepricedatanew/{ask_id}", timeout=15)
-                    if r_ask.status_code == 200:
+                    r_ask = _get_with_retry(f"https://api.askanalyst.com.pk/api/sharepricedatanew/{ask_id}", timeout=15)
+                    if r_ask and r_ask.status_code == 200:
                         info = r_ask.json()
                         break
-                except:
+                except Exception:
                     import time
                     time.sleep(1)
             
@@ -1597,8 +1613,8 @@ def get_valuation_ratios(symbol: str) -> Dict[str, Any]:
     for endpoint in [f"https://api.askanalyst.com.pk/api/ratios/{ask_id}",
                      f"https://api.askanalyst.com.pk/api/valuation/{ask_id}"]:
         try:
-            r = requests.get(endpoint, timeout=8)
-            if r.status_code == 200:
+            r = _get_with_retry(endpoint, timeout=8)
+            if r and r.status_code == 200:
                 raw = r.json()
                 if isinstance(raw, dict) and raw:
                     def _f(v):
@@ -1651,11 +1667,11 @@ def get_equity_profile(symbol: str) -> Dict[str, Any]:
         return {}
 
     try:
-        r = requests.get(
+        r = _get_with_retry(
             f"https://api.askanalyst.com.pk/api/equity-profile/{ask_id}",
             timeout=8
         )
-        if r.status_code == 200:
+        if r and r.status_code == 200:
             raw = r.json()
             if isinstance(raw, dict) and raw:
                 def _f(v):
@@ -1698,11 +1714,11 @@ def get_institutional_flows() -> Dict[str, Any]:
         return cached
 
     try:
-        r = requests.get(
+        r = _get_with_retry(
             "https://api.askanalyst.com.pk/api/market/fipi-lipi",
             timeout=8
         )
-        if r.status_code == 200:
+        if r and r.status_code == 200:
             raw = r.json()
             if raw:
                 set_cached(cache_key, raw)
@@ -1737,11 +1753,11 @@ def get_analyst_consensus(symbol: str) -> Dict[str, Any]:
         return {}
 
     try:
-        r = requests.get(
+        r = _get_with_retry(
             f"https://api.askanalyst.com.pk/api/research/consensus/{ask_id}",
             timeout=8
         )
-        if r.status_code == 200:
+        if r and r.status_code == 200:
             raw = r.json()
             if isinstance(raw, dict) and raw:
                 result = {
@@ -1782,12 +1798,12 @@ def get_askanalyst_history(symbol: str, range_str: str = "1Y", interval: str = "
 
     try:
         import datetime
-        r = requests.get(
+        r = _get_with_retry(
             f"https://api.askanalyst.com.pk/api/chart/{ask_id}",
             params={"range": range_str, "interval": interval},
             timeout=10
         )
-        if r.status_code != 200:
+        if not r or r.status_code != 200:
             return pd.DataFrame()
 
         raw = r.json()

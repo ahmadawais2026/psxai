@@ -1,44 +1,69 @@
-.env
+```
+# Dependencies
 __pycache__/
 *.pyc
 *.pyo
-data/advisor_cache.db
-data/cache.db
-data/portfolio.db
-*.db
+*.pyd
 .venv/
 venv/
-dist/
+env/
+.Python
+pip-log.txt
+pip-delete-this-directory.txt
+.tox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.log
+.git/modules/
+*.sublime-workspace
+.pytest_cache/
+.mypy_cache/
+.hypothesis/
+cover/
+
+# Distribution / packaging
+.Python
 build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
 *.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Environment variables
+.env
+.venv
+.envrc
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS generated files
 .DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
 Thumbs.db
-
-# Firebase service account keys — never commit these
-*-adminsdk-*.json
-firebase-debug.log
-
-# Large data folders — stored locally / in Firestore, not in git
-company_data/
-market_data/
-market_intelligence/
-
-# Scratch and agent working files
-scratch/
-scratch_*.py
-.agents/
-.firecrawl/
-
-# Generated reports, scraped content, and test artifacts (not source)
-test_report*.pdf
-test_pdfs/
-otsu_analysis.json
-PSX_Analysis_OTSU_*.pdf
-agp_firecrawl.md
-news_content_review*.docx
-
-# Personal-use scripts — not for GitHub
-scrape_zakheera_financials.py
-beautiful_financials/
-.firebase/
-logs.txt
+```

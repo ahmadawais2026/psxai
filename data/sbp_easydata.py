@@ -26,6 +26,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 import requests
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 from data.cache import get_cached, set_cached
 
@@ -36,6 +37,20 @@ _SBP_BASE = "https://easydata.sbp.org.pk"
 
 # Cache TTL: macro data changes slowly
 _CACHE_TTL = 3600 * 6  # 6 hours
+
+# Retry configuration for resilient HTTP requests
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=2, max=10),
+    retry=retry_if_exception_type((requests.exceptions.Timeout, requests.exceptions.ConnectionError)),
+    reraise=False
+)
+def _get_with_retry(url: str, **kwargs) -> Optional[requests.Response]:
+    """Fetch URL with exponential backoff retry on transient errors."""
+    timeout = kwargs.pop('timeout', 10)
+    r = requests.get(url, timeout=timeout, **kwargs)
+    r.raise_for_status()
+    return r
 
 # ---------------------------------------------------------------------------
 # Dataset IDs on SBP EasyData (resolved via metadata endpoint)
@@ -77,15 +92,10 @@ if _API_KEY:
 def _get(path: str, params: Optional[Dict] = None) -> Optional[Any]:
     """Safe GET wrapper for SBP EasyData endpoints."""
     try:
-        r = requests.get(
-            f"{_SBP_BASE}{path}",
-            params=params,
-            headers=_HEADERS,
-            timeout=10,
-        )
-        if r.status_code == 200:
+        r = _get_with_retry(f"{_SBP_BASE}{path}", params=params, headers=_HEADERS, timeout=10)
+        if r and r.status_code == 200:
             return r.json()
-        logger.debug("SBP EasyData %s → HTTP %s", path, r.status_code)
+        logger.debug("SBP EasyData %s → HTTP %s", path, r.status_code if r else "No response")
     except Exception as e:
         logger.debug("SBP EasyData request failed for %s: %s", path, e)
     return None
